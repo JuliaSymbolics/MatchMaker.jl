@@ -452,3 +452,55 @@ end
         instantiate(f(param(t)), m; params = Dict(:t => z)), f(z)
     )
 end
+
+@testset "param constraints" begin
+    for idx in (MatchMaker.BucketIndex, MatchMaker.DiscrimNet)
+        # a param contributes its live value — the constraint waits on
+        # the var's binding, then reads the table
+        rs = RuleSet(
+            CompiledRule[
+                mmrule(
+                    slot(a) => y;
+                    constraints = [
+                        Constraint(v -> isequal(v[1], v[2]), [a, param(t)]),
+                    ],
+                ),
+            ], idx
+        )
+        ws = RuleWorkspace(rs; params = ParamDict(:t => x))
+        @test isequal(ws(x), y)
+        @test ws(z) === nothing
+        # live table — swap flips which subject matches
+        set_params!(ws, ParamDict(:t => z))
+        @test ws(x) === nothing
+        @test isequal(ws(z), y)
+
+        # compiled form: negative var_ids index param_names
+        eng = MatchEngine(
+            rs.rules[1].pat, x, rs.rules[1].constraints; params = ws.params
+        )
+        @test eng.constraints[1].var_ids == Int32[1, -1]
+        @test eng.constraints[1].param_names == [:t]
+
+        # a param-only constraint is global — fires per produced
+        # alternative
+        calls = Ref(0)
+        ms = collect(
+            matches(
+                slot(a) + slot(b), x + y;
+                constraints = [
+                    Constraint(v -> (calls[] += 1; true), [param(t)]),
+                ],
+                params = ParamDict(:t => x)
+            )
+        )
+        @test length(ms) == 2
+        @test calls[] == 2
+
+        # an unset param errors when the constraint fires
+        @test_throws ArgumentError match(
+            f(slot(a)), f(x);
+            constraints = [Constraint(v -> true, [param(t)])]
+        )
+    end
+end

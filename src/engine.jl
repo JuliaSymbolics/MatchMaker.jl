@@ -421,7 +421,16 @@ function MatchEngine(
     global_constrs = SmallV{Int32}()
     for c in constraints
         var_ids = SmallV{Int32}()
+        param_names = Symbol[]
         for v in c.vars
+            if is_param_term(v)
+                name = nameof(_marker_inner(v))
+                pid = findfirst(==(name), param_names)
+                pid === nothing &&
+                    (push!(param_names, name); pid = length(param_names))
+                push!(var_ids, Int32(-pid))
+                continue
+            end
             haskey(pat.var_of, v) || throw(
                 ArgumentError(
                     lazy"constraint variable $v is not a pattern variable"
@@ -430,12 +439,14 @@ function MatchEngine(
             push!(var_ids, pat.var_of[v])
         end
         ci = Int32(length(econstrs) + 1)
-        push!(econstrs, EngineConstraint(c.fn, var_ids))
-        if isempty(var_ids)
+        push!(econstrs, EngineConstraint(c.fn, var_ids, param_names))
+        if all(<=(0), var_ids)
+            # no pattern vars — a global constraint, or a param-only one
+            # that likewise fires on every produced alternative
             push!(global_constrs, ci)
         else
             for vid in var_ids
-                push!(var_constrs[vid], ci)
+                vid > 0 && push!(var_constrs[vid], ci)
             end
         end
     end
@@ -631,19 +642,26 @@ function _ready_constraints!(eng::MatchEngine, vid::Int32)
         c = eng.constraints[ci]
         allbound = true
         for v in c.var_ids
-            allbound = is_bound_node(eng.binds, v) ||
+            allbound = v < 0 || is_bound_node(eng.binds, v) ||
                 is_bound_extra(eng.binds, v) || is_bound_seq(eng.binds, v)
             allbound || break
         end
         allbound || continue
-        resize!(eng.argbuf, length(c.var_ids))
-        for (i, v) in enumerate(c.var_ids)
-            eng.argbuf[i] = _bound_value(eng, v)
-        end
-        c.fn(eng.argbuf)::Bool || return false
+        c.fn(_constr_args!(eng, c))::Bool || return false
         eng.constr_fired[ci] = true
     end
     return true
+end
+
+# Fill `argbuf` with a constraint's args: bound values for var ids,
+# `_param_value` for negative (param) ids. Returns `argbuf`.
+function _constr_args!(eng::MatchEngine, c::EngineConstraint)
+    resize!(eng.argbuf, length(c.var_ids))
+    for (i, v) in enumerate(c.var_ids)
+        eng.argbuf[i] =
+            v < 0 ? _param_value(eng, c.param_names[-v]) : _bound_value(eng, v)
+    end
+    return eng.argbuf
 end
 
 # The materialized value of a bound var (single expr; segments reconstruct).
@@ -971,13 +989,13 @@ end
 ### next_match! (§5.4)
 ###
 
-# Fire every constraint over no vars — MatchPy's "global" constraints.
-# Called once per produced alternative; the fn sees an empty arg vector.
+# Fire every constraint over no pattern vars — MatchPy's "global"
+# constraints, plus param-only constraints that likewise fire per
+# produced alternative (their args are the resolved param values).
 function _global_constraints_ok!(eng::MatchEngine)
-    isempty(eng.global_constrs) && return true
-    resize!(eng.argbuf, 0)
     for ci in eng.global_constrs
-        eng.constraints[ci].fn(eng.argbuf)::Bool || return false
+        c = eng.constraints[ci]
+        c.fn(_constr_args!(eng, c))::Bool || return false
     end
     return true
 end

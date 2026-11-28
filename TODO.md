@@ -123,12 +123,11 @@ actionable. Milestone scoping lives in DESIGN.md §12.
 
 Runtime `param(x)` literals resolve against a per-engine
 `Dict{Symbol, BasicSymbolic{SymReal}}` (`ws.params`, `params` kwargs).
+`param` terms may also appear in a `Constraint`'s `vars` — resolved
+live, so a param-only constraint fires per produced alternative like
+a global one.
 Deferred positions:
 
-- **Params in `Constraint`s.** Constraints resolve their `vars` to
-  pattern-var ids at engine construction; a `param` reference would
-  need a parallel param-id resolution plus evaluation against
-  `eng.params`.
 - **Params in `VarSpec`s.** `slotspec(default = param(t))` — an
   optional slot binding a runtime value — and param-driven segment
   bounds are plausible but unimplemented.
