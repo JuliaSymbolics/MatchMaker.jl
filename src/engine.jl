@@ -656,7 +656,8 @@ end
 # Fill `argbuf` with a constraint's args: bound values for var ids,
 # `_param_value` for negative (param) ids. Returns `argbuf`.
 function _constr_args!(eng::MatchEngine, c::EngineConstraint)
-    resize!(eng.argbuf, length(c.var_ids))
+    n = length(c.var_ids)
+    length(eng.argbuf) == n || resize!(eng.argbuf, n)
     for (i, v) in enumerate(c.var_ids)
         eng.argbuf[i] =
             v < 0 ? _param_value(eng, c.param_names[-v]) : _bound_value(eng, v)

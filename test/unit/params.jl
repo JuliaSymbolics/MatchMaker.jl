@@ -483,24 +483,78 @@ end
         @test eng.constraints[1].param_names == [:t]
 
         # a param-only constraint is global — fires per produced
-        # alternative
+        # alternative, with params resolved in `vars` order (repeats
+        # included)
         calls = Ref(0)
+        seen = Ref{Any}()
         ms = collect(
             matches(
                 slot(a) + slot(b), x + y;
                 constraints = [
-                    Constraint(v -> (calls[] += 1; true), [param(t)]),
+                    Constraint(
+                        v -> (calls[] += 1; seen[] = copy(v); true),
+                        [param(t), param(u), param(t)],
+                    ),
                 ],
-                params = ParamDict(:t => x)
+                params = ParamDict(:t => x, :u => y)
             )
         )
         @test length(ms) == 2
         @test calls[] == 2
+        @test isequal(seen[], BasicSymbolic{SymReal}[x, y, x])
 
-        # an unset param errors when the constraint fires
-        @test_throws ArgumentError match(
-            f(slot(a)), f(x);
-            constraints = [Constraint(v -> true, [param(t)])]
+        # interleaved globals share `argbuf` — each sees its own length
+        empty_seen = Ref{Any}()
+        param_seen = Ref{Any}()
+        ms = collect(
+            matches(
+                f(slot(a)), f(x);
+                constraints = [
+                    Constraint(v -> (empty_seen[] = copy(v); true), BasicSymbolic{SymReal}[]),
+                    Constraint(
+                        v -> (param_seen[] = copy(v); true), [param(t)]
+                    ),
+                    Constraint(v -> (empty_seen[] = copy(v); true), BasicSymbolic{SymReal}[]),
+                ],
+                params = ParamDict(:t => x)
+            )
         )
+        @test isempty(empty_seen[])
+        @test isequal(param_seen[], BasicSymbolic{SymReal}[x])
+
+        # a false param-only constraint rejects every alternative
+        @test isempty(
+            collect(
+                matches(
+                    slot(a) + slot(b), x + y;
+                    constraints = [
+                        Constraint(v -> isequal(v[1], z), [param(t)]),
+                    ],
+                    params = ParamDict(:t => x)
+                )
+            )
+        )
+
+        # an unset param errors when the constraint fires — the message
+        # names the missing key
+        err = try
+            match(
+                f(slot(a)), f(x);
+                constraints = [Constraint(v -> true, [param(t)])]
+            )
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        @test occursin("t", err.msg)
+
+        # but a non-matching subject never looks the param up
+        looked = Ref(false)
+        @test match(
+            f(slot(a)), g(x);
+            constraints = [Constraint(v -> (looked[] = true; true), [param(t)])]
+        ) === nothing
+        @test !looked[]
     end
 end

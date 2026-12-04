@@ -20,7 +20,7 @@ actionable. Milestone scoping lives in DESIGN.md §12.
   bound lets the engine specialize on memory layout and cut allocations.
   Enforce at `compile_pattern` with a clear error.
 
-- **`_identity_el` fallback may allocate / is not inferrable.** It returns
+- **`_identity_el` fallback may allocate / is not inferable.** It returns
   `Any`; only called on segment materialization (cold).
 
 - **Memoize `(pat_node, subj_node) -> outcome`?** (Site-level version

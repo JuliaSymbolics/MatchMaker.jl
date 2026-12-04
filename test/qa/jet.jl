@@ -45,6 +45,10 @@ _rw_ws = RuleWorkspace(RuleSet(CompiledRule[_rw]))
             (matches_at, Tuple{Matcher, _BS}),
             (MatchMaker._is_leaf_plan, Tuple{MatchMaker.NodePlanT}),
             (MatchMaker._param_value, Tuple{MatchEngine, Symbol}),
+            (
+                MatchMaker._constr_args!,
+                Tuple{MatchEngine, MatchMaker.EngineConstraint},
+            ),
             (MatchMaker._next_hit_site!, Tuple{MatchEngine, Int32}),
             (Base.iterate, Tuple{BoundMatchAtIterator}),
             (instantiate, Tuple{_BS, MarkersMap}),
