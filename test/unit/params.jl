@@ -452,3 +452,109 @@ end
         instantiate(f(param(t)), m; params = Dict(:t => z)), f(z)
     )
 end
+
+@testset "param constraints" begin
+    for idx in (MatchMaker.BucketIndex, MatchMaker.DiscrimNet)
+        # a param contributes its live value — the constraint waits on
+        # the var's binding, then reads the table
+        rs = RuleSet(
+            CompiledRule[
+                mmrule(
+                    slot(a) => y;
+                    constraints = [
+                        Constraint(v -> isequal(v[1], v[2]), [a, param(t)]),
+                    ],
+                ),
+            ], idx
+        )
+        ws = RuleWorkspace(rs; params = ParamDict(:t => x))
+        @test isequal(ws(x), y)
+        @test ws(z) === nothing
+        # live table — swap flips which subject matches
+        set_params!(ws, ParamDict(:t => z))
+        @test ws(x) === nothing
+        @test isequal(ws(z), y)
+
+        # compiled form: negative var_ids index param_names
+        eng = MatchEngine(
+            rs.rules[1].pat, x, rs.rules[1].constraints; params = ws.params
+        )
+        @test eng.constraints[1].var_ids == Int32[1, -1]
+        @test eng.constraints[1].param_names == [:t]
+
+        # a param-only constraint is global — fires per produced
+        # alternative, with params resolved in `vars` order (repeats
+        # included)
+        calls = Ref(0)
+        seen = Ref{Any}()
+        ms = collect(
+            matches(
+                slot(a) + slot(b), x + y;
+                constraints = [
+                    Constraint(
+                        v -> (calls[] += 1; seen[] = copy(v); true),
+                        [param(t), param(u), param(t)],
+                    ),
+                ],
+                params = ParamDict(:t => x, :u => y)
+            )
+        )
+        @test length(ms) == 2
+        @test calls[] == 2
+        @test isequal(seen[], BasicSymbolic{SymReal}[x, y, x])
+
+        # interleaved globals share `argbuf` — each sees its own length
+        empty_seen = Ref{Any}()
+        param_seen = Ref{Any}()
+        ms = collect(
+            matches(
+                f(slot(a)), f(x);
+                constraints = [
+                    Constraint(v -> (empty_seen[] = copy(v); true), BasicSymbolic{SymReal}[]),
+                    Constraint(
+                        v -> (param_seen[] = copy(v); true), [param(t)]
+                    ),
+                    Constraint(v -> (empty_seen[] = copy(v); true), BasicSymbolic{SymReal}[]),
+                ],
+                params = ParamDict(:t => x)
+            )
+        )
+        @test isempty(empty_seen[])
+        @test isequal(param_seen[], BasicSymbolic{SymReal}[x])
+
+        # a false param-only constraint rejects every alternative
+        @test isempty(
+            collect(
+                matches(
+                    slot(a) + slot(b), x + y;
+                    constraints = [
+                        Constraint(v -> isequal(v[1], z), [param(t)]),
+                    ],
+                    params = ParamDict(:t => x)
+                )
+            )
+        )
+
+        # an unset param errors when the constraint fires — the message
+        # names the missing key
+        err = try
+            match(
+                f(slot(a)), f(x);
+                constraints = [Constraint(v -> true, [param(t)])]
+            )
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        @test occursin("t", err.msg)
+
+        # but a non-matching subject never looks the param up
+        looked = Ref(false)
+        @test match(
+            f(slot(a)), g(x);
+            constraints = [Constraint(v -> (looked[] = true; true), [param(t)])]
+        ) === nothing
+        @test !looked[]
+    end
+end
