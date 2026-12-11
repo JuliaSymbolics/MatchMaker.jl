@@ -261,6 +261,8 @@ function _opt_default!(eng::MatchEngine, vid::Int32)
         VarSpec.Slot(; default) => default
         _ => nothing
     end
+    dflt !== nothing && is_param_term(dflt) &&
+        (dflt = _param_value(eng, nameof(_marker_inner(dflt))))
     b = eng.binds
     if is_bound_extra(b, vid)
         return isequal(b.extra[vid], dflt)::Bool

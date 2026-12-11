@@ -126,10 +126,12 @@ Runtime `param(x)` literals resolve against a per-engine
 `param` terms may also appear in a `Constraint`'s `vars` — resolved
 live, so a param-only constraint fires per produced alternative like
 a global one.
-Deferred positions:
+`slotspec(default = param(t))` resolves the param lazily when the
+optional's default alternative is taken. Remaining deferral:
 
-- **Params in `VarSpec`s.** `slotspec(default = param(t))` — an
-  optional slot binding a runtime value — and param-driven segment
-  bounds are plausible but unimplemented.
+- **Param-driven segment bounds.** `segmentspec(min = …, max = …)`
+  bounds are compile-time `Int`s threaded through the seq/comm/AC
+  enumerators; a runtime bound would need each capture-enumeration
+  site to resolve the table.
 
 ## Tests
