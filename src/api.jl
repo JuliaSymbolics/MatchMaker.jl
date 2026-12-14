@@ -17,6 +17,12 @@ A read-only view of a match's live engine bindings, resolved lazily.
 Valid only until the next `eachmatch`/`iterate` step mutates the
 bindings — copy with [`materialize`](@ref) to keep results. With the
 `strict_views` preference enabled, stale access throws.
+
+The dictionary surface describes only pattern-variable bindings —
+`keys`/`length`/`materialize` agree with `getindex`/`haskey`. Runtime
+[`param`](@ref) parameters live outside that namespace: read them via
+[`getparam`](@ref). Mutating the params table while a search is
+suspended is undefined behavior (see [`param`](@ref)).
 """
 struct SubstitutionView <: AbstractDict{BasicSymbolic{SymReal}, BasicSymbolic{SymReal}}
     eng::MatchEngine
@@ -49,6 +55,19 @@ Base.haskey(v::SubstitutionView, k::BasicSymbolic{SymReal}) = begin
     haskey(v.eng.pat.var_of, ks) || return false
     return _var_bound(v.eng, v.eng.pat.var_of[ks])
 end
+
+"""
+    getparam(view::SubstitutionView, name::Symbol)
+
+Resolve runtime parameter `name` against the view's live params
+table — the callable-rhs counterpart of [`param`](@ref) marker terms
+in a template rhs. Throws `ArgumentError` when `name` has no value.
+"""
+getparam(v::SubstitutionView, name::Symbol) = begin
+    _check_stale(v)
+    _param_value(v.eng, name)
+end
+
 function Base.iterate(v::SubstitutionView, state = 1)
     _check_stale(v)
     nvars = v.eng.pat.nvars
@@ -221,13 +240,15 @@ end
 
 The first match of pattern `m` (a `Matcher` or a raw expression, compiled
 via [`compile_pattern`](@ref)) against subject `s`, as a [`MarkersMap`](@ref)
-or `nothing`. `constraints` is a collection of [`Constraint`](@ref)s.
+or `nothing`. `constraints` is a collection of [`Constraint`](@ref)s;
+`params` supplies runtime values for [`param`](@ref) literals.
 """
 function match(
         m::Matcher, s::BasicSymbolic{SymReal};
-        constraints = Constraint[], maxsteps::Int = typemax(Int)
+        constraints = Constraint[], maxsteps::Int = typemax(Int),
+        params::Union{AbstractDict{Symbol}, Nothing} = nothing
     )
-    eng = MatchEngine(m, s, constraints; maxsteps)
+    eng = MatchEngine(m, s, constraints; maxsteps, params)
     next_match!(eng) || return nothing
     return materialize(SubstitutionView(eng, eng.steps))
 end
@@ -240,12 +261,15 @@ match(
 
 Lazy iterator of all matches of `m` against `s`; each item is a
 [`MarkersMap`](@ref). `maxsteps` bounds total search steps — the iterator
-ends when the budget is exhausted (a truncated result set).
+ends when the budget is exhausted (a truncated result set). Mutating
+`params` between `iterate` steps is undefined behavior (see
+[`param`](@ref)).
 """
 matches(
     m::Matcher, s::BasicSymbolic{SymReal};
-    constraints = Constraint[], maxsteps::Int = typemax(Int)
-) = MatchIterator(MatchEngine(m, s, constraints; maxsteps))
+    constraints = Constraint[], maxsteps::Int = typemax(Int),
+    params::Union{AbstractDict{Symbol}, Nothing} = nothing
+) = MatchIterator(MatchEngine(m, s, constraints; maxsteps, params))
 matches(p::BasicSymbolic{SymReal}, s::BasicSymbolic{SymReal}; kwargs...) =
     matches(compile_pattern(p), s; kwargs...)
 
@@ -264,12 +288,14 @@ but each item is a [`BoundMatch`](@ref): a persistent snapshot of the
 index-only binding state that reconstructs segment terms on access.
 Far cheaper per result than materializing a [`MarkersMap`](@ref) —
 use it when collecting many results, or when the consumer reads only
-a few bound values per match.
+a few bound values per match. Mutating `params` between `iterate`
+steps is undefined behavior (see [`param`](@ref)).
 """
 boundmatches(
     m::Matcher, s::BasicSymbolic{SymReal};
-    constraints = Constraint[], maxsteps::Int = typemax(Int)
-) = BoundMatchIterator(MatchEngine(m, s, constraints; maxsteps))
+    constraints = Constraint[], maxsteps::Int = typemax(Int),
+    params::Union{AbstractDict{Symbol}, Nothing} = nothing
+) = BoundMatchIterator(MatchEngine(m, s, constraints; maxsteps, params))
 boundmatches(p::BasicSymbolic{SymReal}, s::BasicSymbolic{SymReal}; kwargs...) =
     boundmatches(compile_pattern(p), s; kwargs...)
 
@@ -289,12 +315,14 @@ boundmatchall(m, s; kwargs...) = collect(boundmatches(m, s; kwargs...))
 Call `f(::SubstitutionView)` on each successive match of `m` against `s`;
 stop when `f` returns `false`. The zero-allocation hot path (§5.6): the
 view is only valid inside `f` — copy with `materialize` to keep results.
+Mutating `params` inside `f` is undefined behavior (see [`param`](@ref)).
 """
 function eachmatch(
         f::F, m::Matcher, s::BasicSymbolic{SymReal};
-        constraints = Constraint[], maxsteps::Int = typemax(Int)
+        constraints = Constraint[], maxsteps::Int = typemax(Int),
+        params::Union{AbstractDict{Symbol}, Nothing} = nothing
     ) where {F}
-    eng = MatchEngine(m, s, constraints; maxsteps)
+    eng = MatchEngine(m, s, constraints; maxsteps, params)
     while next_match!(eng)
         f(SubstitutionView(eng, eng.steps)) === false && return nothing
     end
@@ -356,11 +384,14 @@ end
 Lazy `(BoundMatch, t)` pairs for each match of `m` at each node of
 `s` — occurrence search in the [`boundmatches`](@ref) idiom. Sites
 deduplicated by `===`-identity; postorder (bottom-up) traversal.
+Keep the `params` table unchanged between `iterate` steps (see
+[`param`](@ref)).
 """
 boundmatches_at(
     m::Matcher, s::BasicSymbolic{SymReal};
-    constraints = Constraint[], maxsteps::Int = typemax(Int)
-) = BoundMatchAtIterator(MatchEngine(m, s, constraints; maxsteps))
+    constraints = Constraint[], maxsteps::Int = typemax(Int),
+    params::Union{AbstractDict{Symbol}, Nothing} = nothing
+) = BoundMatchAtIterator(MatchEngine(m, s, constraints; maxsteps, params))
 boundmatches_at(p::BasicSymbolic{SymReal}, s::BasicSymbolic{SymReal}; kwargs...) =
     boundmatches_at(compile_pattern(p), s; kwargs...)
 
@@ -369,6 +400,8 @@ boundmatches_at(p::BasicSymbolic{SymReal}, s::BasicSymbolic{SymReal}; kwargs...)
 
 Lazy `(MarkersMap, t)` pairs for each match of `m` at each node of
 `s` — the materializing variant of [`boundmatches_at`](@ref).
+Keep the `params` table unchanged between `iterate` steps (see
+[`param`](@ref)).
 """
 matches_at(m::Matcher, s::BasicSymbolic{SymReal}; kwargs...) =
     Iterators.map(t -> (materialize(t[1]), t[2]), boundmatches_at(m, s; kwargs...))

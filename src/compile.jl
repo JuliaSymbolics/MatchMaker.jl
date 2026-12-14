@@ -13,6 +13,7 @@ the variant is the match instruction the engine dispatches on.
 # Extended help
 
 - `Literal()` — match iff `isequal`.
+- `Param(name)` — match iff `isequal(params[name], node)`.
 - `Slot(var_id, optional)` — a `slot`/`optional` marker occurrence.
 - `Segment(var_id)` — a `segment` marker occurrence.
 - `Call(op, head, children)` — free head: positional children.
@@ -32,6 +33,10 @@ head-slots like `slot(f)(x)`).
 """
 @data NodePlan begin
     struct Literal end
+    "Exact-match against `params[name]` — a runtime-parameter leaf."
+    struct Param
+        name::Symbol
+    end
     struct Slot
         var_id::Int32
         optional::Bool
@@ -60,6 +65,18 @@ head-slots like `slot(f)(x)`).
     struct ACCall
         op::Any
         head::Int32
+        fixed::SmallV{Int32}
+        slots::SmallV{Int32}
+        optionals::SmallV{Int32}
+        segments::SmallV{Int32}
+    end
+    # `param(f)(…)` — the resolved op's traits pick the frame at
+    # runtime (§4.10), so the plan carries both the positional child
+    # list (Call/Seq frames) and the classified groups (Comm/AC).
+    struct ParamCall
+        op::Any
+        head::Int32
+        children::SmallV{Int32}
         fixed::SmallV{Int32}
         slots::SmallV{Int32}
         optionals::SmallV{Int32}
@@ -159,6 +176,10 @@ function compile_pattern(
                 NodePlan.Slot(vid, is_opt)
             end
             is_ground[i] = false
+        elseif is_param_term(ex)
+            # non-ground: the value is looked up in `params`, not the IR
+            plans[i] = NodePlan.Param(nameof(_marker_inner(ex)))
+            is_ground[i] = false
         elseif iscall(ex)
             plans[i] = _plan_call!(plans, is_ground, ir, g, ex, i, var_of)
         else
@@ -211,6 +232,7 @@ function _plan_call!(
     nbs = Graphs.outneighbors(g, i)
 
     head = zero(Int32)
+    start = op isa BasicSymbolic{SymReal} ? 2 : 1
     if op isa BasicSymbolic{SymReal}
         # symbolic op prefixes outneighbors (IRStructure invariant)
         head = Int32(nbs[1])
@@ -219,6 +241,32 @@ function _plan_call!(
                 ArgumentError(
                     lazy"only slot markers may appear in head position, got: $op"
                 )
+            )
+        elseif is_param_term(op)
+            children = SmallV{Int32}()
+            fixed = SmallV{Int32}()
+            slots = SmallV{Int32}()
+            optionals = SmallV{Int32}()
+            segments = SmallV{Int32}()
+            for k in start:length(nbs)
+                c = Int32(nbs[k])
+                cex = ir[c]
+                if _is_segment_term(cex)
+                    push!(segments, c)
+                elseif _is_optional_term(cex)
+                    push!(optionals, c)
+                elseif _is_slot_term(cex)
+                    push!(slots, c)
+                else
+                    _check_bare!(cex, var_of)
+                    push!(fixed, c)
+                end
+                push!(children, c)
+                is_ground[i] &= is_ground[c]
+            end
+            is_ground[i] = false
+            return NodePlan.ParamCall(
+                op, head, children, fixed, slots, optionals, segments
             )
         else
             (issym(op) && haskey(var_of, op)) && throw(
@@ -234,7 +282,6 @@ function _plan_call!(
     assoc = ac || _is_associative_head(op, ST)
     comm = ac || _is_commutative_head(op, ST)
 
-    start = op isa BasicSymbolic{SymReal} ? 2 : 1
     if ac || comm
         fixed = SmallV{Int32}()
         slots = SmallV{Int32}()

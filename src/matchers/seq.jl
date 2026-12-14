@@ -261,6 +261,8 @@ function _opt_default!(eng::MatchEngine, vid::Int32)
         VarSpec.Slot(; default) => default
         _ => nothing
     end
+    dflt !== nothing && is_param_term(dflt) &&
+        (dflt = _param_value(eng, nameof(_marker_inner(dflt))))
     b = eng.binds
     if is_bound_extra(b, vid)
         return isequal(b.extra[vid], dflt)::Bool
@@ -349,6 +351,8 @@ function _step_seq!(
     plan = eng.pat.plans[pat_node]
     (op, head, children) = @match plan begin
         NodePlan.SeqCall(; op, head, children) => (op, head, children)
+        NodePlan.ParamCall(; op, head, children) =>
+            (_resolved_call_op(eng, op), head, children)
         _ => error(lazy"Seq frame got a non-SeqCall plan at node $pat_node")
     end
     n = length(children)
@@ -454,8 +458,7 @@ function _step_seq!(
         is_seg_pos = MData.isa_variant(child_plan, NodePlan.Segment)
         is_opt_pos = MData.isa_variant(child_plan, NodePlan.Slot) &&
             _is_opt_pos(eng, child_pat)
-        is_leaf_pos = MData.isa_variant(child_plan, NodePlan.Literal) ||
-            MData.isa_variant(child_plan, NodePlan.Slot)
+        is_leaf_pos = _is_leaf_plan(child_plan)
         if is_seg_pos
             vid = @match child_plan begin
                 NodePlan.Segment(; var_id) => var_id

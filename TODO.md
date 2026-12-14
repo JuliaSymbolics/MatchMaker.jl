@@ -20,7 +20,7 @@ actionable. Milestone scoping lives in DESIGN.md §12.
   bound lets the engine specialize on memory layout and cut allocations.
   Enforce at `compile_pattern` with a clear error.
 
-- **`_identity_el` fallback may allocate / is not inferrable.** It returns
+- **`_identity_el` fallback may allocate / is not inferable.** It returns
   `Any`; only called on segment materialization (cold).
 
 - **Memoize `(pat_node, subj_node) -> outcome`?** (Site-level version
@@ -118,5 +118,17 @@ actionable. Milestone scoping lives in DESIGN.md §12.
   decomposition dimension. Worth supporting at least the
   sign/divisor-literal slice — it's what makes `x - p` match `x - 2`.
   Skipped cases live in `test/sympy/match.jl`.
+
+## Parameters
+
+Runtime `param(x)` literals resolve against a per-engine
+`Dict{Symbol, BasicSymbolic{SymReal}}` (`ws.params`, `params` kwargs).
+`param` terms may also appear in a `Constraint`'s `vars` — resolved
+live, so a param-only constraint fires per produced alternative like
+a global one.
+`slotspec(default = param(t))` resolves the param lazily when the
+optional's default alternative is taken. Param-driven segment bounds
+(`segmentspec(min = …, max = …)`) are a deliberate non-goal — bounds
+are compile-time `Int`s threaded through the seq/comm/AC enumerators.
 
 ## Tests

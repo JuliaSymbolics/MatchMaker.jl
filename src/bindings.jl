@@ -41,7 +41,10 @@ is_bound_extra(b::Bindings, vid::Int32) = b.extra[vid] !== nothing
 A cross-variable constraint (DESIGN.md §4.9): `fn` is called with a
 `Vector{BasicSymbolic{SymReal}}` of bound values in `vars` order and must
 return `Bool`. Fires as soon as every variable in `vars` is bound.
-`vars` elements are variable `Sym`s or marker terms.
+`vars` elements are variable `Sym`s or marker terms; a `param` marker
+term contributes its live value from the engine's `params` table
+(it doesn't wait on a binding — a constraint over only `param`s fires
+on every produced alternative, like a global constraint).
 """
 struct Constraint
     fn::ConstrT
@@ -52,11 +55,15 @@ Constraint(@nospecialize(fn), vars::AbstractVector{<:BasicSymbolic{SymReal}}) =
     ConstrT(fn), BasicSymbolic{SymReal}[unwrap_varspec(v) for v in vars]
 )
 
-# Engine-compiled constraint: resolved var ids.
+# Engine-compiled constraint: resolved var ids. `var_ids[i] < 0`
+# splices `param_names[-var_ids[i]]` — the same encoding `RhsPlan`
+# uses in `vid_of`.
 struct EngineConstraint
     fn::ConstrT
     var_ids::SmallV{Int32}
+    param_names::Vector{Symbol}
 end
+EngineConstraint(fn, var_ids) = EngineConstraint(fn, var_ids, Symbol[])
 
 ###
 ### MarkersMap (§5.6)

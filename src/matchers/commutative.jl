@@ -56,8 +56,7 @@ function _assign_next!(
         i = cands === nothing ? k : cands[k]
         used[i] && continue
         snode = snbs[sstart + i - 1]
-        isleaf = MData.isa_variant(child_plan, NodePlan.Literal) ||
-            MData.isa_variant(child_plan, NodePlan.Slot)
+        isleaf = _is_leaf_plan(child_plan)
         if isleaf
             if _leaf_obligation!(eng, child_pat, snode)
                 assigned[j] = i
@@ -280,6 +279,7 @@ function _step_comm!(
     plan = eng.pat.plans[pat_node]
     (op, head) = @match plan begin
         NodePlan.CommCall(; op, head) => (op, head)
+        NodePlan.ParamCall(; op, head) => (_resolved_call_op(eng, op), head)
         _ => error(lazy"Comm frame got a non-CommCall plan at node $pat_node")
     end
     snbs = Graphs.outneighbors(eng.subj.dependency_graph, subj_node)

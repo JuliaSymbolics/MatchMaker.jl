@@ -35,12 +35,46 @@ default lives in the spec, not in the tree). See [`slot`](@ref).
 function optional end
 
 """
+    param(x)
+
+Create a *param* marker term wrapping `x`: an exact-match literal whose
+value is read from `params[nameof(x)]` at match time rather than baked
+into the compiled pattern. Not a pattern variable — binds nothing. See
+[`set_params!`](@ref), [`match`](@ref).
+
+A table of type `Dict{Symbol, BasicSymbolic{SymReal}}` is used live —
+other dictionaries are converted once. `param` markers may also appear
+in a rule's rhs template, where they splice the resolved value (a
+callable rhs reads them via `getparam(view, :x)`), in a
+[`Constraint`](@ref)'s `vars`, where they contribute their live value
+to the constraint call, as a `slotspec` `default` for an `optional`
+occurrence, and in `instantiate`'s template via the
+`params` kwarg. A `param` marker may also *head* a pattern call —
+`param(f)(x)` — where the resolved op's traits pick the match
+semantics at runtime (free, associative, commutative, or AC), so one
+pattern covers heads of different kinds.
+
+Mutating a live table while a search is suspended — inside an
+`eachmatch` callback, a callable rhs, or between `iterate` steps of
+[`matches`](@ref)/[`boundmatches`](@ref)/
+[`boundmatches_at`](@ref)/[`matches_at`](@ref) — is undefined
+behavior: param reads and the captured search state can disagree.
+"""
+function param end
+
+"The params table `param` literals resolve against at match time."
+const ParamDict = Dict{Symbol, BasicSymbolic{SymReal}}
+
+_as_paramdict(params::ParamDict) = params
+_as_paramdict(params::AbstractDict{Symbol}) = ParamDict(params)
+
+"""
     _Marker
 
-Union of the three marker-function types — the common signature for their
+Union of the marker-function types — the common signature for their
 call methods and for `promote_symtype`/`promote_shape` extensions.
 """
-const _Marker = Union{typeof(slot), typeof(segment), typeof(optional)}
+const _Marker = Union{typeof(slot), typeof(segment), typeof(optional), typeof(param)}
 
 SymbolicUtils.promote_symtype(::_Marker, t::SymbolicUtils.TypeT) = t
 SymbolicUtils.promote_shape(::_Marker, @nospecialize(s::SymbolicUtils.ShapeT)) = s
@@ -67,6 +101,7 @@ end
 (m::typeof(slot))(x; kw...) = _marker_term(m, x; kw...)
 (m::typeof(segment))(x; kw...) = _marker_term(m, x; kw...)
 (m::typeof(optional))(x; kw...) = _marker_term(m, x; kw...)
+(m::typeof(param))(x; kw...) = _marker_term(m, x; kw...)
 
 ###
 ### Marker predicates and accessors
@@ -93,6 +128,24 @@ is_slot_marker(@nospecialize(op)) = op === slot || op === optional
 Whether `op` declares a *segment-kind* variable.
 """
 is_segment_marker(@nospecialize(op)) = op === segment
+
+"""
+    $TYPEDSIGNATURES
+
+Whether `op` is the runtime-parameter marker `param`. Identity
+comparison only — never allocates.
+"""
+is_param_op(@nospecialize(op)) = op === param
+
+"""
+    $TYPEDSIGNATURES
+
+Whether `x` is a param marker term — a `Term` headed by `param`.
+"""
+is_param_term(x::BasicSymbolic) = @match x begin
+    BSImpl.Term(; f) => f === param
+    _ => false
+end
 
 """
     $TYPEDSIGNATURES
@@ -211,7 +264,9 @@ const VarSpecT = VarSpec.Type
     $TYPEDSIGNATURES
 
 Build a slot `VarSpec` for the `vars` map of `compile_pattern`. A non-symbolic `default`
-is wrapped in `Const{SymReal}`.
+is wrapped in `Const{SymReal}`. A `param` marker term as `default` resolves
+to its live `params` value at match time — lazily, only when the
+default alternative is actually taken.
 """
 function slotspec(predicate = nothing; default = nothing)
     # callables are stored in FunctionWrapper — no point specializing on them

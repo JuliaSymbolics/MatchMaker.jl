@@ -376,6 +376,8 @@ mutable struct MatchEngine
     steps::Int
     "Step budget; the search ends once `steps` reaches it."
     maxsteps::Int
+    "Runtime values for `param` leaf nodes — workspaces resync it per site."
+    params::Union{Nothing, ParamDict}
 end
 
 """
@@ -383,15 +385,17 @@ end
 
 Build a [`MatchEngine`](@ref) for `pat` on subject `s`. `constraints` is a
 collection of [`Constraint`](@ref)s; variable syms are resolved to ids —
-unknown syms throw `ArgumentError`.
+unknown syms throw `ArgumentError`. `params` supplies the values `param`
+literals match against.
 """
 function MatchEngine(
         pat::Matcher, s::BasicSymbolic{SymReal},
-        constraints::AbstractVector{Constraint}; maxsteps::Int = typemax(Int)
+        constraints::AbstractVector{Constraint};
+        maxsteps::Int = typemax(Int), params::Union{AbstractDict{Symbol}, Nothing} = nothing
     )
     subj = IRStructure{SymReal}()
     sroot = populate_ir!(subj, s)
-    return MatchEngine(pat, subj, sroot, constraints; maxsteps)
+    return MatchEngine(pat, subj, sroot, constraints; maxsteps, params)
 end
 
 """
@@ -404,7 +408,8 @@ engine to new roots with [`reset!`](@ref).
 """
 function MatchEngine(
         pat::Matcher, subj::IRStructure{SymReal}, sroot::Int32,
-        constraints::AbstractVector{Constraint}; maxsteps::Int = typemax(Int)
+        constraints::AbstractVector{Constraint};
+        maxsteps::Int = typemax(Int), params::Union{AbstractDict{Symbol}, Nothing} = nothing
     )
     binds = Bindings(pat.nvars)
     trail = Int32[]
@@ -416,7 +421,16 @@ function MatchEngine(
     global_constrs = SmallV{Int32}()
     for c in constraints
         var_ids = SmallV{Int32}()
+        param_names = Symbol[]
         for v in c.vars
+            if is_param_term(v)
+                name = nameof(_marker_inner(v))
+                pid = findfirst(==(name), param_names)
+                pid === nothing &&
+                    (push!(param_names, name); pid = length(param_names))
+                push!(var_ids, Int32(-pid))
+                continue
+            end
             haskey(pat.var_of, v) || throw(
                 ArgumentError(
                     lazy"constraint variable $v is not a pattern variable"
@@ -425,12 +439,14 @@ function MatchEngine(
             push!(var_ids, pat.var_of[v])
         end
         ci = Int32(length(econstrs) + 1)
-        push!(econstrs, EngineConstraint(c.fn, var_ids))
-        if isempty(var_ids)
+        push!(econstrs, EngineConstraint(c.fn, var_ids, param_names))
+        if all(<=(0), var_ids)
+            # no pattern vars — a global constraint, or a param-only one
+            # that likewise fires on every produced alternative
             push!(global_constrs, ci)
         else
             for vid in var_ids
-                push!(var_constrs[vid], ci)
+                vid > 0 && push!(var_constrs[vid], ci)
             end
         end
     end
@@ -440,19 +456,24 @@ function MatchEngine(
         binds, trail, econstrs,
         falses(length(econstrs)), var_constrs, global_constrs,
         argbuf, segbuf, false, 0,
-        maxsteps
+        maxsteps,
+        params === nothing ? nothing : _as_paramdict(params)
     )
     _init_root!(eng)
     return eng
 end
 
+"Plans applied inline as leaf obligations — no frame, no children."
+_is_leaf_plan(plan::NodePlanT) =
+    MData.isa_variant(plan, NodePlan.Literal) ||
+    MData.isa_variant(plan, NodePlan.Slot) ||
+    MData.isa_variant(plan, NodePlan.Param)
+
 "Push the root frame for non-leaf root plans (leaf roots run inline in
 `next_match!` — there is no parent to host the obligation)."
 function _init_root!(eng::MatchEngine)
     root_plan = eng.pat.plans[eng.pat.root]
-    isleaf = MData.isa_variant(root_plan, NodePlan.Literal) ||
-        MData.isa_variant(root_plan, NodePlan.Slot)
-    if !isleaf
+    if !_is_leaf_plan(root_plan)
         _push_frame!(
             eng, _acquire_frame!(eng, root_plan, eng.pat.root, eng.sroot)
         )
@@ -545,6 +566,42 @@ function _acquire_frame!(
             eng.pool, ACFrame, pat_node, subj_node,
             fixed, slots, optionals, segments
         )
+        NodePlan.ParamCall(; op, children, fixed, slots, optionals, segments) => begin
+            rop = _resolved_call_op(eng, op)
+            ST = symtype(eng.pat.ir[pat_node])
+            if _is_ac_head(rop, ST)
+                pool_acquire!(
+                    eng.pool, ACFrame, pat_node, subj_node,
+                    fixed, slots, optionals, segments
+                )
+            else
+                assoc = _is_associative_head(rop, ST)
+                isempty(optionals) || assoc || throw(
+                    ArgumentError(
+                        lazy"optional occurrence requires the resolved op to be AC/associative, got $rop"
+                    )
+                )
+                if _is_commutative_head(rop, ST)
+                    pool_acquire!(
+                        eng.pool, CommFrame, pat_node, subj_node,
+                        fixed, slots, optionals, segments
+                    )
+                elseif assoc || any(
+                        c -> MData.isa_variant(
+                            eng.pat.plans[c], NodePlan.Segment
+                        ),
+                        children
+                    )
+                    pool_acquire!(
+                        eng.pool, SeqFrame, pat_node, subj_node, length(children)
+                    )
+                else
+                    pool_acquire!(
+                        eng.pool, CallFrame, pat_node, subj_node, length(children)
+                    )
+                end
+            end
+        end
         _ => error(
             lazy"pattern node $pat_node has an unsupported plan for this milestone"
         )
@@ -585,19 +642,27 @@ function _ready_constraints!(eng::MatchEngine, vid::Int32)
         c = eng.constraints[ci]
         allbound = true
         for v in c.var_ids
-            allbound = is_bound_node(eng.binds, v) ||
+            allbound = v < 0 || is_bound_node(eng.binds, v) ||
                 is_bound_extra(eng.binds, v) || is_bound_seq(eng.binds, v)
             allbound || break
         end
         allbound || continue
-        resize!(eng.argbuf, length(c.var_ids))
-        for (i, v) in enumerate(c.var_ids)
-            eng.argbuf[i] = _bound_value(eng, v)
-        end
-        c.fn(eng.argbuf)::Bool || return false
+        c.fn(_constr_args!(eng, c))::Bool || return false
         eng.constr_fired[ci] = true
     end
     return true
+end
+
+# Fill `argbuf` with a constraint's args: bound values for var ids,
+# `_param_value` for negative (param) ids. Returns `argbuf`.
+function _constr_args!(eng::MatchEngine, c::EngineConstraint)
+    n = length(c.var_ids)
+    length(eng.argbuf) == n || resize!(eng.argbuf, n)
+    for (i, v) in enumerate(c.var_ids)
+        eng.argbuf[i] =
+            v < 0 ? _param_value(eng, c.param_names[-v]) : _bound_value(eng, v)
+    end
+    return eng.argbuf
 end
 
 # The materialized value of a bound var (single expr; segments reconstruct).
@@ -671,11 +736,32 @@ function _symtype_ok(
     return cand <: want
 end
 
+"`param` lookup — an unset param is a usage error, not a match failure."
+function _param_value(eng::MatchEngine, name::Symbol)
+    p = eng.params
+    v = p === nothing ? nothing : get(p, name, nothing)
+    v === nothing && throw(
+        ArgumentError(
+            lazy"pattern param $name has no value — pass `params` or call `set_params!`"
+        )
+    )
+    return v
+end
+
+# A ParamCall plan's `op` field is the `param(f)` marker term — the
+# stepping paths need the resolved op (frame selection, op equality,
+# `seg_op` binds all key on it).
+function _resolved_call_op(eng::MatchEngine, @nospecialize(op))
+    return unwrap_const(_param_value(eng, nameof(_marker_inner(op))))
+end
+
 # Apply the leaf plan at `pnode` against subject node `snode`.
 # Returns whether the obligation succeeded; any binding is trail-recorded.
 function _leaf_obligation!(eng::MatchEngine, pnode::Int32, snode::Int32)
     return @match eng.pat.plans[pnode] begin
         NodePlan.Literal() => isequal(eng.pat.ir[pnode], eng.subj[snode])
+        NodePlan.Param(; name) =>
+            isequal(_param_value(eng, name), eng.subj[snode])
         NodePlan.Slot(; var_id) => _slot_obligation!(eng, var_id, snode)
         _ => error(lazy"leaf obligation got a non-leaf plan at node $pnode")
     end
@@ -783,6 +869,8 @@ function _step_call!(
     plan = eng.pat.plans[pat_node]
     (op, head, children) = @match plan begin
         NodePlan.Call(; op, head, children) => (op, head, children)
+        NodePlan.ParamCall(; op, head, children) =>
+            (_resolved_call_op(eng, op), head, children)
         _ => error(lazy"Call frame got a non-Call plan at node $pat_node")
     end
     snbs = Graphs.outneighbors(eng.subj.dependency_graph, subj_node)
@@ -846,8 +934,7 @@ function _step_call!(
         cp = children[child_pos[]]
         cs = snbs[sstart + child_pos[] - 1]
         cplan = eng.pat.plans[cp]
-        isleaf = MData.isa_variant(cplan, NodePlan.Literal) ||
-            MData.isa_variant(cplan, NodePlan.Slot)
+        isleaf = _is_leaf_plan(cplan)
         # a ground subtree needs no frames — one isequal decides it (§5.2)
         if eng.pat.is_ground[cp]
             if isequal(eng.pat.ir[cp], eng.subj[cs])
@@ -893,6 +980,8 @@ function _head_obligation!(eng::MatchEngine, head::Int32, @nospecialize(sop))
     end
     return @match eng.pat.plans[head] begin
         NodePlan.Slot(; var_id) => _slot_bind_op!(eng, var_id, sop)
+        NodePlan.Param(; name) =>
+            isequal(unwrap_const(_param_value(eng, name)), sop)
         _ => false
     end
 end
@@ -901,13 +990,13 @@ end
 ### next_match! (§5.4)
 ###
 
-# Fire every constraint over no vars — MatchPy's "global" constraints.
-# Called once per produced alternative; the fn sees an empty arg vector.
+# Fire every constraint over no pattern vars — MatchPy's "global"
+# constraints, plus param-only constraints that likewise fire per
+# produced alternative (their args are the resolved param values).
 function _global_constraints_ok!(eng::MatchEngine)
-    isempty(eng.global_constrs) && return true
-    resize!(eng.argbuf, 0)
     for ci in eng.global_constrs
-        eng.constraints[ci].fn(eng.argbuf)::Bool || return false
+        c = eng.constraints[ci]
+        c.fn(_constr_args!(eng, c))::Bool || return false
     end
     return true
 end

@@ -17,8 +17,7 @@ function _ac_cand!(
     )
     child_plan = eng.pat.plans[child_pat]
     mk = length(eng.trail)
-    ok = if MData.isa_variant(child_plan, NodePlan.Literal) ||
-            MData.isa_variant(child_plan, NodePlan.Slot)
+    ok = if _is_leaf_plan(child_plan)
         _leaf_obligation!(eng, child_pat, snode)
     elseif eng.pat.is_ground[child_pat]
         isequal(eng.pat.ir[child_pat], eng.subj[snode])
@@ -75,6 +74,8 @@ function _step_ac!(
     (op, head, nassign) = @match plan begin
         NodePlan.ACCall(; op, head, fixed, slots, optionals, segments) =>
             (op, head, length(fixed) + length(slots))
+        NodePlan.ParamCall(; op, head, fixed, slots) =>
+            (_resolved_call_op(eng, op), head, length(fixed) + length(slots))
         _ => error(lazy"AC frame got a non-ACCall plan at node $pat_node")
     end
     # fresh frames take their trail mark before any obligation runs —
