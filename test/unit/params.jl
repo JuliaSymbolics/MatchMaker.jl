@@ -558,3 +558,44 @@ end
         @test !looked[]
     end
 end
+
+@testset "param varspec defaults" begin
+    # `slotspec(default = param(t))` — the optional's default reads the
+    # live table when the default alternative is taken
+    af = Sym{SymReal}(:af; type = FnType{Tuple{Vararg{Number}}, Number, Nothing})
+    af = set_operation_traits(af; associative = true, identity = :af0)
+    @syms s
+
+    pat = compile_pattern(
+        af(optional(a), segment(s));
+        vars = Dict(a => slotspec(default = param(t)))
+    )
+    for idx in (MatchMaker.BucketIndex, MatchMaker.DiscrimNet)
+        ms = [materialize(m) for m in boundmatches(pat, af(y); params = ParamDict(:t => x))]
+        # consume `y` first, then the default alternative binds the
+        # resolved param (not the literal marker term)
+        @test any(m -> isequal(m, MarkersMap(a => y, s => :af0)), ms)
+        @test any(m -> isequal(m, MarkersMap(a => x, s => af(y))), ms)
+        @test !any(m -> is_param_term(m[a]), ms)
+
+        # lazy: the first alternative never reads the param — no table
+        @test isequal(match(pat, af(y)), MarkersMap(a => y, s => :af0))
+        # enumerating reaches the default branch -> unset param errors
+        @test_throws ArgumentError collect(boundmatches(pat, af(y)))
+
+        # the default path through a rule: zero-arg subject, live rebind
+        rs = RuleSet(
+            CompiledRule[
+                mmrule(
+                    af(optional(a), segment(s)) => slot(a);
+                    vars = Dict(a => slotspec(default = param(t))),
+                ),
+            ], idx
+        )
+        ws = RuleWorkspace(rs; params = ParamDict(:t => x))
+        @test isequal(ws(af()), x)
+        set_params!(ws, ParamDict(:t => y))
+        @test isequal(ws(af()), y)
+        @test_throws ArgumentError RuleWorkspace(rs)(af())
+    end
+end

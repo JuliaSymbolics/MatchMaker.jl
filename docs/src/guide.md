@@ -26,6 +26,7 @@ A pattern is an ordinary `BasicSymbolic{SymReal}` expression containing
 slot(a)        # matches exactly one term        (MatchPy Wildcard.dot)
 segment(s)     # matches a run of ≥0 args        (MatchPy Wildcard.star/plus)
 optional(a)    # may be absent, binding a default (MatchPy Optional)
+param(a)       # not a variable — a literal resolved from `params` at match time
 ```
 
 Everything else in the pattern is matched literally: other calls match
@@ -71,7 +72,10 @@ m = compile_pattern(a + s + optional(c); vars)
 
 - `predicate` — `f(e) -> Bool` applied to the candidate before binding.
 - `default` — the value bound by an `optional` position when the slot
-  isn't consumed; non-symbolic values are `Const`-wrapped automatically.
+  isn't consumed; non-symbolic values are `Const`-wrapped
+  automatically, and a `param` marker term resolves its live `params`
+  value when the default branch is taken (see
+  [Runtime parameters](#runtime-parameters)).
 
 **`segmentspec(predicate = nothing, sequence_predicate = nothing; min = 0, max = typemax(Int))`**
 
@@ -184,6 +188,70 @@ cn = Constraint(v -> !isequal(v[1], v[2]), [a, s])
 matchall(pat, p + q; constraints = [cn])
 ```
 
+`vars` may also hold `param` marker terms — they contribute their
+live `params` value to the call without waiting on a binding, so a
+constraint over only `param`s fires on every produced alternative
+like a global one.
+
+## Runtime parameters
+
+A `param(x)` marker is a literal whose value lives *outside* the
+compiled pattern, in a `params` table
+(`Dict{Symbol, BasicSymbolic{SymReal}}`) keyed by the wrapped sym's
+name. It binds nothing — it matches exactly the table's value, so one
+compiled pattern serves every instantiation of the parameter:
+
+```@example guide
+pm = compile_pattern(param(t) * slot(p))
+match(pm, x * y; params = Dict(:t => x))    # t resolves to x: p ↦ y
+match(pm, z * y; params = Dict(:t => x))    # nothing — z ≠ x
+```
+
+Every query entry point takes `params`; a `RuleWorkspace` holds a
+table that [`set_params!`](@ref) swaps between passes — engines pick
+up the new values at the next site. `param` terms in the rhs splice
+the resolved value, so the same compiled rule works before and after
+a rebind:
+
+```@example guide
+using MatchMaker: RuleSet   # SymbolicUtils exports a different RuleSet
+
+rs = RuleSet(CompiledRule[
+    mmrule(param(t) * slot(p) + param(t) * slot(q) =>
+           param(t) * (slot(p) + slot(q))),
+])
+ws = RuleWorkspace(rs; params = Dict(:t => y))
+ws(y * x + y * z)          # factors the y-terms: y*(x + z)
+set_params!(ws, Dict(:t => z))
+ws(z * x + z * p)          # same rule — the z-terms now
+```
+
+An *unset* param is a usage error — `ArgumentError`, not a match
+failure. A `Dict{Symbol, BasicSymbolic{SymReal}}` table is held
+**live** — mutations are observed at the next site; other
+dictionaries are converted once. Mutating a live table while a
+search is suspended (inside an `eachmatch` callback, a callable rhs,
+or between `iterate` steps of a match iterator) is undefined
+behavior.
+
+`param` markers are valid anywhere a marker can appear:
+
+- **pattern positions** — `f(param(t), slot(a))` matches only the
+  table's value in that argument slot.
+- **the call head** — `term(param(f), …)` resolves the operation at
+  match time; the resolved op's traits pick the match semantics, so
+  `param(op)` bound to `+`, a free op, or a custom-traited op gives
+  AC, positional, or custom behavior in one pattern.
+- **rule rhs templates** — `lhs => param(t) + slot(a)` splices the
+  value; a callable rhs reads the table through
+  [`getparam`](@ref)`(view, :t)`.
+- **`Constraint` `vars`** — see above.
+- **`slotspec` defaults** — `slotspec(default = param(t))` resolves
+  lazily, only when the `optional` position takes its default
+  branch.
+- **`instantiate`** — `instantiate(template, subst; params)` splices
+  params into the rebuilt term (see [Instantiation](#instantiation)).
+
 ## Querying
 
 | API | Result |
@@ -198,7 +266,8 @@ matchall(pat, p + q; constraints = [cn])
 
 All query entry points accept a pattern expression *or* a compiled
 `Matcher` (compile once, match many), plus the kwargs
-`constraints = Constraint[]` and `maxsteps = typemax(Int)` — a hard
+`constraints = Constraint[]`, `params` (the [`param`](@ref) table), and
+`maxsteps = typemax(Int)` — a hard
 budget on total engine steps; the iterator simply ends early when it
 runs out, yielding a truncated result set.
 
@@ -246,6 +315,9 @@ instantiate(slot(u) + segment(v), Dict(u => x, v => p + q))   # x + p + q
 - a *single-element* capture materializes as one arg (`s ↦ p` splices
   `p`), never dropped — including non-identity `Const`s.
 - head-slot binds (`hd ↦ +`) materialize as the bound operation.
+- `param` markers in the template splice from a `params` table passed
+  as a kwarg — `instantiate(param(t) + slot(u), subst; params)`; an
+  unset param is an `ArgumentError`.
 
 ## The normalization caveat
 

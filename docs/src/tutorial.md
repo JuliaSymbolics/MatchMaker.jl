@@ -129,3 +129,39 @@ myop = Sym{SymReal}(:myop; type = FnType{Tuple{Vararg{Number}}, Number, Nothing}
 set_operation_traits(myop; associative = true)
 match(myop(segment(s), slot(t)), myop(x, y, z))
 ```
+
+## Parameters (`param`)
+
+A `param` marker is a literal whose value lives outside the pattern,
+in a `params` table read at match time — bind nothing, recompile
+nothing: swap the table and the same compiled rules match the new
+value. A workspace's table is set with `params` and replaced with
+[`set_params!`](@ref); `param` in the rhs splices the resolved value:
+
+```@example tut
+rules = RuleSet(CompiledRule[
+    mmrule(param(t) * slot(a) + param(t) * slot(b) =>
+           param(t) * (slot(a) + slot(b))),
+])
+ws = RuleWorkspace(rules; params = Dict(:t => y))
+ws(y * x + y * z)          # factors the y-terms
+set_params!(ws, Dict(:t => z))
+ws(z * x + z * p)          # same compiled rule — targets z now
+```
+
+`param` also works as a call head — the resolved operation's traits
+pick the match semantics at runtime, so one pattern covers heads of
+different kinds:
+
+```@example tut
+op = Sym{SymReal}(:op; type = FnType{Tuple{Vararg{Number}}, Number, Nothing})
+ph = compile_pattern(term(param(op), slot(a), slot(b)))
+match(ph, x + y; params = Dict(:op => (+)))   # AC: any arg order
+match(ph, p * q; params = Dict(:op => (*)))   # * instead
+```
+
+`param` terms also splice into `instantiate` templates (via the
+`params` kwarg), contribute live values inside `Constraint` `vars`,
+and can serve as `slotspec` defaults — see
+[Runtime parameters](@ref) in the guide for the full list. An unset
+param is an `ArgumentError` — a usage error, not a match failure.
