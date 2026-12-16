@@ -644,7 +644,7 @@ end
     end
 end
 
-@testset "identity coercion candidate selection (issue #26)" begin
+@testset "identity coercion candidate selection (issues #26, #27)" begin
     # AC/A-rooted patterns match non-op-call subjects — or subject
     # subtrees — through singleton identity coercion (§4.6). Both
     # indexes must surface such rules as candidates wherever the engine
@@ -715,6 +715,13 @@ end
     for idx in (BucketIndex, DiscrimNet)
         ws = RuleWorkspace(RuleSet(CompiledRule[rule_mul], idx))
         @test istuplecall(ws(f(x)), x, CS(1))
+    end
+
+    # issue #27 reproduction: root-level `*` against a bare-leaf subject
+    rule_mul_root = mmrule(slot(x) * optional(a) => (v -> (v[x], v[a])); vars = vars1)
+    for idx in (BucketIndex, DiscrimNet)
+        ws = RuleWorkspace(RuleSet(CompiledRule[rule_mul_root], idx))
+        @test istuplecall(ws(x), x, CS(1))
     end
 
     # custom associative symbolic head with a declared identity
