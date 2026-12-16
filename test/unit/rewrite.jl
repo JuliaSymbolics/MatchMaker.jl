@@ -751,3 +751,78 @@ end
     pat_root = compile_pattern(slot(x) + optional(a); vars)
     @test !isempty(matchall(pat_root, x))
 end
+
+@testset "flattening-arity candidate selection (issue #29)" begin
+    # Under a statically associative head the engine flattens nested
+    # same-op subject args (§4.5), so the effective arity can exceed the
+    # syntactic one. Both indexes must nominate same-op subjects without
+    # trusting the syntactic arity lower bound — or a rule silently
+    # never fires on nested subjects.
+    @syms x y z w
+
+    fh = Sym{SymReal}(:fh; type = FnType{Tuple{Vararg{Number}}, Number, Nothing})
+    fh = set_operation_traits(fh; associative = true, identity = 0)
+    fg = Sym{SymReal}(:fg; type = FnType{Tuple{Vararg{Number}}, Number, Nothing})
+
+    istuplecall2(r, args...) =
+        iscall(r) && operation(r) === tuple &&
+        isequal(collect(arguments(r)), collect(Any, args))
+
+    # the issue reproduction: 3-slot pattern against syntactic-arity-2
+    # subject that flattens to 3
+    rule3 = mmrule(fh(slot(x), slot(y), slot(z)) => (v -> (v[x], v[y], v[z])))
+    subject_nested = fh(x, fh(y, z))
+    @test !isempty(matchall(rule3.pat, subject_nested))
+    for idx in (BucketIndex, DiscrimNet)
+        ws = RuleWorkspace(RuleSet(CompiledRule[rule3], idx))
+        @test istuplecall2(ws(subject_nested), x, y, z)
+        # deeper nesting flattens to 4 args > 3 slots: no match
+        @test ws(fh(x, fh(y, fh(z, w)))) === nothing
+    end
+
+    # the upper arity bound still applies: syntactic arity above hi can
+    # never flatten down
+    rule_hi = mmrule(fh(slot(x), slot(y)) => (v -> (v[x], v[y])))
+    for idx in (BucketIndex, DiscrimNet)
+        ws = RuleWorkspace(RuleSet(CompiledRule[rule_hi], idx))
+        # flattens to 3 args > 2 slots: no match
+        @test ws(fh(x, fh(y, z))) === nothing
+        # syntactic 4 > hi: correctly rejected without ever nominating
+        @test ws(fh(x, y, z, w)) === nothing
+        @test istuplecall2(ws(fh(x, y)), x, y)
+    end
+
+    # over-nomination is benign: flat subjects that don't satisfy the
+    # pattern are still rejected by the engine
+    rule_exact3 = mmrule(
+        fh(slot(x), slot(y), slot(z)) => (v -> (v[x], v[y], v[z]))
+    )
+    for idx in (BucketIndex, DiscrimNet)
+        ws = RuleWorkspace(RuleSet(CompiledRule[rule_exact3], idx))
+        @test ws(fh(x, y)) === nothing            # only 2 flat args
+        @test ws(fh(x, fh(y, z), w)) === nothing  # 4 flat args > 3 slots
+    end
+
+    # a non-associative-head rule on the same subject shape still obeys
+    # the syntactic bounds — no over-nomination regression
+    rule_free = mmrule(fg(slot(x), slot(y), slot(z)) => (v -> v[x]))
+    for idx in (BucketIndex, DiscrimNet)
+        ws = RuleWorkspace(RuleSet(CompiledRule[rule_free], idx))
+        @test ws(fg(x, fg(y, z))) === nothing
+    end
+
+    # flattening and coercion coexist: a leaf still coerces when the
+    # bounds allow exactly one argument (§4.6), while a nested subject
+    # over the same head flattens and is rejected by the engine
+    vars1 = Dict(w => slotspec(default = 0))
+    rule_coerce = mmrule(fh(slot(x), optional(w)) => (v -> (v[x], v[w])); vars = vars1)
+    for idx in (BucketIndex, DiscrimNet)
+        ws = RuleWorkspace(RuleSet(CompiledRule[rule_coerce], idx))
+        @test istuplecall2(ws(x), x, CS(0))           # leaf coercion
+        # a flat same-op pair matches with the optional consuming the
+        # second argument (consume-first enumeration order, §4.7)
+        @test istuplecall2(ws(fh(x, y)), x, y) || istuplecall2(ws(fh(x, y)), y, x)
+        # 3 flat args can't be consumed by 1 slot + 1 optional
+        @test ws(fh(x, fh(y, z))) === nothing
+    end
+end
