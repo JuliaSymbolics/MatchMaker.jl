@@ -52,16 +52,20 @@ const CS = SymbolicUtils.Const{SymReal}
     )
     ws = RuleWorkspace(rs)
     @test isequal(ws(x + y), x * y)
-    @test isequal(ws(CS(2) * x), CS(2) * x)      # r3 matched; x+x canonicalizes to 2x
-    # r3: t binds one arg, s captures the other three — which arg t takes
-    # is process-dependent, so any 3-of-4 subset is a valid result
+    # r2 fires through identity coercion (§4.6): the non-+ call is its
+    # own singleton argument, so t binds it and s captures the empty
+    # sum — materializing as the + identity 0
+    @test isequal(ws(CS(2) * x), CS(0))
+    # r2 on a +-subject: t binds one arg, s captures the other three —
+    # which arg t takes is process-dependent, so any 3-of-4 subset is a
+    # valid result
     rw = ws(x + y + z + w)
     @test any(
         Base.Fix1(isequal, rw),
         (x + y + z, x + y + w, x + z + w, y + z + w),
     )
-    @test ws(x * y) === nothing                 # no candidate
-    @test ws(CS(5)) === nothing                 # atom, no leaf rules
+    @test isequal(ws(x * y), CS(0))             # same singleton coercion
+    @test isequal(ws(CS(5)), CS(0))             # atoms coerce too
 
     # non-callable rhs is wrapped as a literal Const (#7)
     ws_const = RuleWorkspace(
@@ -515,14 +519,17 @@ end
     end
 
     # net confirms deterministic structure the bucket can't see:
-    # literal children and leaf literals prune candidates
-    @test surv(ws_n, h(x, y)) == [5, 8, 9]  # head-slot + bare slot ok,
+    # literal children and leaf literals prune candidates. Rule 2
+    # (`segment(s) + slot(t)`) survives through identity coercion —
+    # `h(x, y)` is not a `+`-call, so it is its own singleton argument
+    @test surv(ws_n, h(x, y)) == [2, 5, 8, 9]  # head-slot + bare slot ok,
     @test 6 ∉ surv(ws_n, h(x, y))           # but h(a,1) rejected at child
     @test 10 ∉ surv(ws_n, x)                # literal 3 vs leaf x
 
-    # declaration order preserved across index kinds on a leaf:
-    # `a*1` (canonicalized to a bare slot) applies before `3→4`
-    @test isequal(ws_n(CS(3)), CS(3)) && isequal(ws_b(CS(3)), CS(3))
+    # identity coercion (§4.6) fires rule 2 on the atom before either
+    # the bare-slot or the literal rule: the singleton capture is empty,
+    # materializing as the `+` identity
+    @test isequal(ws_n(CS(3)), CS(0)) && isequal(ws_b(CS(3)), CS(0))
 
     # rewrite + fixpoint parity
     sub = h(sin(x + y), p * q) + cos(w) * (a + b + c) + sin(p + q)
@@ -635,4 +642,112 @@ end
             @test isequal(something(rb, t), something(rn, t))
         end
     end
+end
+
+@testset "identity coercion candidate selection (issues #26, #27)" begin
+    # AC/A-rooted patterns match non-op-call subjects — or subject
+    # subtrees — through singleton identity coercion (§4.6). Both
+    # indexes must surface such rules as candidates wherever the engine
+    # would match, or the rule silently stops firing.
+    @syms x y z a b
+    @syms f(x)::Real g(x)::Real
+
+    vars = Dict(a => slotspec(default = 0))
+    rule_opt = mmrule(f(slot(x) + optional(a)) => (v -> (v[x], v[a])); vars)
+
+    # the callable rhs's Julia tuple is Const-wrapped on return — compare
+    # as a symbolic `tuple` call
+    istuplecall(r, args...) =
+        iscall(r) && operation(r) === tuple &&
+        isequal(collect(arguments(r)), collect(Any, args))
+
+    for idx in (BucketIndex, DiscrimNet)
+        ws = RuleWorkspace(RuleSet(CompiledRule[rule_opt], idx))
+        # the issue reproduction: bare leaf where the pattern expects a sum
+        @test istuplecall(ws(f(x)), x, CS(0))
+        # a non-+ call coerces the same way
+        @test istuplecall(ws(f(g(x))), g(x), CS(0))
+        # the inverse-Laplace shape: 1/(x + optional(a)) against 1/x
+        ws_inv = RuleWorkspace(
+            RuleSet(
+                CompiledRule[
+                    mmrule(
+                        1 / (slot(x) + optional(a)) => (v -> (v[x], v[a])); vars
+                    ),
+                ], idx
+            )
+        )
+        @test istuplecall(ws_inv(1 / x), x, CS(0))
+    end
+
+    # root-level coercion: the AC node is the pattern root itself
+    rule_root = mmrule(slot(x) + optional(a) => (v -> (v[x], v[a])); vars)
+    for idx in (BucketIndex, DiscrimNet)
+        ws = RuleWorkspace(RuleSet(CompiledRule[rule_root], idx))
+        @test istuplecall(ws(x), x, CS(0))
+        # arity bounds still apply to the singleton: two non-optional
+        # slots can't consume one coerced argument
+        ws2 = RuleWorkspace(
+            RuleSet(
+                CompiledRule[
+                    mmrule(
+                        slot(x) + slot(y) + optional(a) =>
+                            (v -> (v[x], v[y], v[a])); vars
+                    ),
+                ], idx
+            )
+        )
+        @test ws2(x) === nothing
+        @test ws2(x + y) !== nothing
+    end
+
+    # coercion candidates are over-approximate but never wrong: the
+    # engine still rejects when the singleton doesn't satisfy the pattern
+    rule_xy = mmrule(f(slot(x) + slot(y)) => (v -> (v[x], v[y])))
+    for idx in (BucketIndex, DiscrimNet)
+        ws = RuleWorkspace(RuleSet(CompiledRule[rule_xy], idx))
+        @test ws(f(z)) === nothing
+    end
+
+    # `*` coerces with identity 1
+    vars1 = Dict(a => slotspec(default = 1))
+    rule_mul = mmrule(f(slot(x) * optional(a)) => (v -> (v[x], v[a])); vars = vars1)
+    for idx in (BucketIndex, DiscrimNet)
+        ws = RuleWorkspace(RuleSet(CompiledRule[rule_mul], idx))
+        @test istuplecall(ws(f(x)), x, CS(1))
+    end
+
+    # issue #27 reproduction: root-level `*` against a bare-leaf subject
+    rule_mul_root = mmrule(slot(x) * optional(a) => (v -> (v[x], v[a])); vars = vars1)
+    for idx in (BucketIndex, DiscrimNet)
+        ws = RuleWorkspace(RuleSet(CompiledRule[rule_mul_root], idx))
+        @test istuplecall(ws(x), x, CS(1))
+    end
+
+    # custom associative symbolic head with a declared identity
+    fh = Sym{SymReal}(:fh; type = FnType{Tuple{Vararg{Number}}, Number, Nothing})
+    fh = set_operation_traits(fh; associative = true, identity = 0)
+    fg = Sym{SymReal}(:fg; type = FnType{Tuple{Vararg{Number}}, Number, Nothing})
+    fg = set_operation_traits(fg; associative = true)   # no identity
+    rule_custom = mmrule(fh(slot(x), optional(a)) => (v -> (v[x], v[a])); vars)
+    for idx in (BucketIndex, DiscrimNet)
+        ws = RuleWorkspace(RuleSet(CompiledRule[rule_custom], idx))
+        # leaf coerces under the custom head…
+        @test istuplecall(ws(x), x, CS(0))
+        # …and so does a different head's call
+        @test istuplecall(ws(g(x)), g(x), CS(0))
+        # associative head without an identity never coerces
+        ws_no = RuleWorkspace(
+            RuleSet(
+                CompiledRule[mmrule(fg(slot(x), slot(y)) => (v -> v[x]))], idx
+            )
+        )
+        @test ws_no(x) === nothing
+    end
+
+    # parity with matchall semantics at the same sites
+    pat = compile_pattern(f(slot(x) + optional(a)); vars)
+    @test !isempty(matchall(pat, f(x)))
+    pat_root = compile_pattern(slot(x) + optional(a); vars)
+    @test !isempty(matchall(pat_root, x))
 end
