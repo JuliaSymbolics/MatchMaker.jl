@@ -267,7 +267,12 @@ counts 0-or-1). `coerce` holds the ids of rules whose root is an
 associative head with an identity element: they additionally match any
 subject that is *not* a call of that op through singleton identity
 coercion (DESIGN.md §4.6), viable when the bounds include exactly one
-argument (`lo <= 1 <= hi`).
+argument (`lo <= 1 <= hi`). `flatten` holds the ids of rules whose root
+is a static associative head (a symbolic head carrying
+`OperationTraitsCtx`, or a function with an `is_associative` method):
+the engine flattens nested same-op subject args before matching
+(DESIGN.md §4.5), so the flattened arity can exceed the syntactic one
+and same-op subjects are nominated regardless of the lower bound.
 """
 struct BucketIndex <: RuleIndex
     "root op identity -> rule ids."
@@ -280,6 +285,9 @@ struct BucketIndex <: RuleIndex
     arity::Vector{Tuple{Int, Int}}
     "(op, rule id) pairs identity-coercion-eligible at the root (§4.6)."
     coerce::Vector{Tuple{Any, Int32}}
+    "(op, rule id) pairs whose root flattens under an associative head
+    (§4.5) — same-op subjects skip the arity lower bound."
+    flatten::Vector{Tuple{Any, Int32}}
 end
 
 # Saturating upper-bound add — unbounded segment maxes are `typemax(Int)`,
@@ -351,7 +359,8 @@ function _build_index(rules::Vector{CompiledRule})
     n = length(rules)
     idx = BucketIndex(
         Dict{Any, SmallV{Int32}}(), SmallV{Int32}(), SmallV{Int32}(),
-        Vector{Tuple{Int, Int}}(undef, n), Tuple{Any, Int32}[]
+        Vector{Tuple{Int, Int}}(undef, n), Tuple{Any, Int32}[],
+        Tuple{Any, Int32}[]
     )
     for id in Int32(1):Int32(n)
         pat = rules[id].pat
@@ -374,17 +383,17 @@ function _build_index(rules::Vector{CompiledRule})
             push!(idx.any_head, id)
         else
             push!(get!(() -> SmallV{Int32}(), idx.by_op, op), id)
-            # identity coercion (§4.6) applies to fixed-head Seq/AC
-            # roots — Comm heads are never associative, and segment-
-            # driven SeqCall plans of non-associative heads fail the
-            # associativity check here
+            # identity coercion (§4.6) and flattening (§4.5) apply to
+            # fixed-head Seq/AC roots — Comm heads are never
+            # associative, and segment-driven SeqCall plans of
+            # non-associative heads fail the associativity check here
             if (
                     MData.isa_variant(plan, NodePlan.SeqCall) ||
                         MData.isa_variant(plan, NodePlan.ACCall)
-                ) &&
-                    _is_associative_head(op, symtype(pat.ir[pat.root])) &&
-                    _identity_el(op, symtype(pat.ir[pat.root])) !== nothing
-                push!(idx.coerce, (op, id))
+                ) && _is_associative_head(op, symtype(pat.ir[pat.root]))
+                push!(idx.flatten, (op, id))
+                _identity_el(op, symtype(pat.ir[pat.root])) !== nothing &&
+                    push!(idx.coerce, (op, id))
             end
         end
     end
@@ -412,13 +421,17 @@ Base.hash(k::NetOp, h::UInt) = hash(k.arity, hash(k.op, h)::UInt)
 # also fires on subject nodes that are *not* calls of `op` (leaves and
 # other heads), where the engine treats the subject as the singleton
 # argument list `[subject]` (DESIGN.md §4.6) — viable when the pattern
-# can consume exactly one argument (`lo <= 1 <= hi`).
+# can consume exactly one argument (`lo <= 1 <= hi`). `flatten` is set
+# when the head is statically associative: the engine flattens nested
+# same-op subject args (DESIGN.md §4.5), so the arity lower bound is
+# undecidable syntactically and only `arity <= hi` gates the edge.
 struct NetDefer
     op::Any
     lo::Int
     hi::Int
     next::Int32
     coerce::Bool
+    flatten::Bool
 end
 
 """
@@ -545,24 +558,26 @@ end
 # `nothing` = any op) + subject-arity bounds from `_root_arity`.
 # Identical edges out of `σ` share the target. `ST` is the pattern
 # node's symtype (`nothing` for `CommCall`, whose heads are never
-# associative): an associative head with an identity element marks the
-# edge `coerce` — subject nodes that are not calls of `op` can still
-# match through identity coercion.
+# associative): a statically associative head marks the edge `flatten`
+# (nested same-op subject args expand — §4.5 — so the arity lower bound
+# is undecidable syntactically) and, with an identity element, `coerce`
+# — subject nodes that are not calls of `op` can still match through
+# identity coercion.
 function _net_defer!(
         net::DiscrimNet, σ::Int32, pat::Matcher,
         plan::NodePlanT, @nospecialize(op), head::Int32, ST = nothing
     )
     (lo, hi) = _root_arity(pat, plan)
     o = op isa BasicSymbolic{SymReal} && is_marker_term(op) ? nothing : op
-    coerce = ST !== nothing &&
-        _is_associative_head(op, ST) && _identity_el(op, ST) !== nothing
+    flatten = ST !== nothing && _is_associative_head(op, ST)
+    coerce = flatten && _identity_el(op, ST) !== nothing
     ds = net.states[σ].defers
     for d in ds
         d.op === o && d.lo == lo && d.hi == hi && d.coerce == coerce &&
-            return d.next
+            d.flatten == flatten && return d.next
     end
     σ2 = _net_new!(net)
-    push!(ds, NetDefer(o, lo, hi, σ2, coerce))
+    push!(ds, NetDefer(o, lo, hi, σ2, coerce, flatten))
     return σ2
 end
 
@@ -725,6 +740,13 @@ function lookup!(
             (lo, hi) = idx.arity[id]
             lo <= n <= hi && push!(buf, id)
         end
+        # flattening (§4.5): nested same-op args expand under an
+        # associative head, so the arity lower bound is undecidable
+        # syntactically — nominate same-op subjects unconditionally.
+        # The upper bound is still sound: it never shrinks the arity.
+        for (fop, id) in idx.flatten
+            fop === sop && n <= idx.arity[id][2] && push!(buf, id)
+        end
     else
         append!(buf, idx.leaf_rules)
     end
@@ -795,7 +817,10 @@ function _net_go(
         σ2 != 0 && _net_descend!(out, net, ws, σ2, nbs, argstart)
         for d in st.defers
             if (d.op === nothing || d.op === op)
-                d.lo <= arity <= d.hi && push!(out, d.next)
+                # `flatten` heads expand nested same-op args (§4.5), so
+                # the arity lower bound is undecidable syntactically
+                (d.flatten || d.lo <= arity) &&
+                    arity <= d.hi && push!(out, d.next)
             elseif d.coerce && d.lo <= 1 <= d.hi
                 # a non-`op` call still matches an associative-with-
                 # identity head by singleton coercion (§4.6)
