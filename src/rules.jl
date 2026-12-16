@@ -263,7 +263,11 @@ Phase-1 index: rules bucketed by root-obligation signature — a fixed
 # Extended help
 
 `arity[i]` is rule `i`'s `(min, max)` subject-arity bounds (`optional`
-counts 0-or-1).
+counts 0-or-1). `coerce` holds the ids of rules whose root is an
+associative head with an identity element: they additionally match any
+subject that is *not* a call of that op through singleton identity
+coercion (DESIGN.md §4.6), viable when the bounds include exactly one
+argument (`lo <= 1 <= hi`).
 """
 struct BucketIndex <: RuleIndex
     "root op identity -> rule ids."
@@ -274,6 +278,8 @@ struct BucketIndex <: RuleIndex
     leaf_rules::SmallV{Int32}
     "rule id -> (min, max) subject-arg bounds at the root."
     arity::Vector{Tuple{Int, Int}}
+    "(op, rule id) pairs identity-coercion-eligible at the root (§4.6)."
+    coerce::Vector{Tuple{Any, Int32}}
 end
 
 # Saturating upper-bound add — unbounded segment maxes are `typemax(Int)`,
@@ -345,7 +351,7 @@ function _build_index(rules::Vector{CompiledRule})
     n = length(rules)
     idx = BucketIndex(
         Dict{Any, SmallV{Int32}}(), SmallV{Int32}(), SmallV{Int32}(),
-        Vector{Tuple{Int, Int}}(undef, n)
+        Vector{Tuple{Int, Int}}(undef, n), Tuple{Any, Int32}[]
     )
     for id in Int32(1):Int32(n)
         pat = rules[id].pat
@@ -368,6 +374,18 @@ function _build_index(rules::Vector{CompiledRule})
             push!(idx.any_head, id)
         else
             push!(get!(() -> SmallV{Int32}(), idx.by_op, op), id)
+            # identity coercion (§4.6) applies to fixed-head Seq/AC
+            # roots — Comm heads are never associative, and segment-
+            # driven SeqCall plans of non-associative heads fail the
+            # associativity check here
+            if (
+                    MData.isa_variant(plan, NodePlan.SeqCall) ||
+                        MData.isa_variant(plan, NodePlan.ACCall)
+                ) &&
+                    _is_associative_head(op, symtype(pat.ir[pat.root])) &&
+                    _identity_el(op, symtype(pat.ir[pat.root])) !== nothing
+                push!(idx.coerce, (op, id))
+            end
         end
     end
     return idx
@@ -389,12 +407,18 @@ Base.hash(k::NetOp, h::UInt) = hash(k.arity, hash(k.op, h)::UInt)
 
 # One deferred-subtree edge: `SeqCall`/`CommCall`/`ACCall` confirm
 # `iscall` + `op` (`nothing` = head-marker, any op) + `lo <= arity <=
-# hi`, then the engine does the real match under that head.
+# hi`, then the engine does the real match under that head. `coerce` is
+# set when the head is associative with an identity element: the edge
+# also fires on subject nodes that are *not* calls of `op` (leaves and
+# other heads), where the engine treats the subject as the singleton
+# argument list `[subject]` (DESIGN.md §4.6) — viable when the pattern
+# can consume exactly one argument (`lo <= 1 <= hi`).
 struct NetDefer
     op::Any
     lo::Int
     hi::Int
     next::Int32
+    coerce::Bool
 end
 
 """
@@ -498,11 +522,11 @@ function _net_insert!(net::DiscrimNet, pat::Matcher, i::Int32, σ::Int32)
             σ
         end
         NodePlan.SeqCall(; op, head) =>
-            _net_defer!(net, σ, pat, plan, op, head)
+            _net_defer!(net, σ, pat, plan, op, head, symtype(pat.ir[i]))
         NodePlan.CommCall(; op, head) =>
             _net_defer!(net, σ, pat, plan, op, head)
         NodePlan.ACCall(; op, head) =>
-            _net_defer!(net, σ, pat, plan, op, head)
+            _net_defer!(net, σ, pat, plan, op, head, symtype(pat.ir[i]))
         NodePlan.ParamCall() => begin
             # the resolved op's traits (and identity coercion /
             # flattening) are runtime decisions — the net can't
@@ -519,19 +543,26 @@ end
 
 # Defer edge: deterministic confirm = `iscall` + op (head-marker →
 # `nothing` = any op) + subject-arity bounds from `_root_arity`.
-# Identical edges out of `σ` share the target.
+# Identical edges out of `σ` share the target. `ST` is the pattern
+# node's symtype (`nothing` for `CommCall`, whose heads are never
+# associative): an associative head with an identity element marks the
+# edge `coerce` — subject nodes that are not calls of `op` can still
+# match through identity coercion.
 function _net_defer!(
         net::DiscrimNet, σ::Int32, pat::Matcher,
-        plan::NodePlanT, @nospecialize(op), head::Int32
+        plan::NodePlanT, @nospecialize(op), head::Int32, ST = nothing
     )
     (lo, hi) = _root_arity(pat, plan)
     o = op isa BasicSymbolic{SymReal} && is_marker_term(op) ? nothing : op
+    coerce = ST !== nothing &&
+        _is_associative_head(op, ST) && _identity_el(op, ST) !== nothing
     ds = net.states[σ].defers
     for d in ds
-        d.op === o && d.lo == lo && d.hi == hi && return d.next
+        d.op === o && d.lo == lo && d.hi == hi && d.coerce == coerce &&
+            return d.next
     end
     σ2 = _net_new!(net)
-    push!(ds, NetDefer(o, lo, hi, σ2))
+    push!(ds, NetDefer(o, lo, hi, σ2, coerce))
     return σ2
 end
 
@@ -687,8 +718,9 @@ function lookup!(
     )
     empty!(buf)
     n = iscall(x) ? length(arguments(x)) : 0
+    sop = iscall(x) ? operation(x) : nothing
     if iscall(x)
-        ids = get(idx.by_op, operation(x), _NO_RULES)
+        ids = get(idx.by_op, sop, _NO_RULES)
         for id in ids
             (lo, hi) = idx.arity[id]
             lo <= n <= hi && push!(buf, id)
@@ -699,6 +731,13 @@ function lookup!(
     for id in idx.any_head
         (lo, hi) = idx.arity[id]
         lo <= n <= hi && push!(buf, id)
+    end
+    # identity coercion (§4.6): a subject that is not a call of the
+    # rule's op matches as the singleton argument list `[subject]`
+    for (cop, id) in idx.coerce
+        cop === sop && continue
+        (lo, hi) = idx.arity[id]
+        lo <= 1 <= hi && push!(buf, id)
     end
     # buckets append by kind — restore declaration order for apply
     sort!(buf)
@@ -755,12 +794,23 @@ function _net_go(
         σ2 = get(st.opwilds, arity, Int32(0))
         σ2 != 0 && _net_descend!(out, net, ws, σ2, nbs, argstart)
         for d in st.defers
-            (d.op === nothing || d.op === op) && d.lo <= arity <= d.hi &&
+            if (d.op === nothing || d.op === op)
+                d.lo <= arity <= d.hi && push!(out, d.next)
+            elseif d.coerce && d.lo <= 1 <= d.hi
+                # a non-`op` call still matches an associative-with-
+                # identity head by singleton coercion (§4.6)
                 push!(out, d.next)
+            end
         end
     else
         σ2 = get(st.literals, t, Int32(0))
         σ2 != 0 && push!(out, σ2)
+        for d in st.defers
+            # identity coercion (§4.6): the leaf becomes the singleton
+            # argument list `[leaf]` under an associative head with an
+            # identity element
+            d.coerce && d.lo <= 1 <= d.hi && push!(out, d.next)
+        end
     end
     st.wild != 0 && push!(out, st.wild)
     return ws.net_cache[key] = out

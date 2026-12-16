@@ -86,7 +86,7 @@ _rw_ws = RuleWorkspace(RuleSet(CompiledRule[_rw]))
             (MatchMaker.NetOp, Tuple{Any, Int}),
             (isequal, Tuple{MatchMaker.NetOp, MatchMaker.NetOp}),
             (hash, Tuple{MatchMaker.NetOp, UInt}),
-            (MatchMaker.NetDefer, Tuple{Any, Int, Int, Int32}),
+            (MatchMaker.NetDefer, Tuple{Any, Int, Int, Int32, Bool}),
             (MatchMaker._build_net, Tuple{Vector{CompiledRule}}),
             (
                 MatchMaker._net_insert!,

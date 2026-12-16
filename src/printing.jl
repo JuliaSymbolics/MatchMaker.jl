@@ -137,6 +137,7 @@ function Base.show(io::IO, d::NetDefer)
     else
         print(io, d.lo, "..", d.hi)
     end
+    d.coerce && print(io, "+coerce")
     return print(io, " → ", d.next, ")")
 end
 
