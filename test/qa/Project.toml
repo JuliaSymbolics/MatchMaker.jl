@@ -11,4 +11,9 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 MatchMaker = {path = "../.."}
 
 [compat]
+Aqua = "0.8.19"
+JET = "0.13.7"
+SafeTestsets = "0.1.0"
 SciMLTesting = "2.4"
+SymbolicUtils = "4.57.2"
+Test = "<0.0.1, 1"
