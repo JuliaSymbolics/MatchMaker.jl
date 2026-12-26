@@ -804,9 +804,8 @@ MatchMaker.jl/
     traits.jl               # §3.5: operation traits + fast-path wrappers
     compile.jl              # §5.2: Matcher, NodePlan ADT, spec merge, validation
     bindings.jl             # §5.3, §5.6: Bindings, trail, MarkersMap + SubstitutionView
-    engine.jl               # §5.4: MatchEngine, advance loop, iterate
+    engine.jl               # §5.4: MatchEngine, advance loop, leaf logic, iterate
     matchers/
-      primitives.jl         # literal/ground/slot leaf logic (no frames)
       seq.jl                # free-head Seq frame
       commutative.jl        # Comm frame
       associative.jl        # Assoc frame (+ free-head segments)

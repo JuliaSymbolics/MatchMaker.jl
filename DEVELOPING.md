@@ -12,8 +12,7 @@ comments reference its sections as `DESIGN.md §x.y`; this file covers the
 | `src/traits.jl` | `is_associative`/`is_commutative`/`identity_element` + `@nospecialize`d fast-path wrappers |
 | `src/compile.jl` | `compile_pattern`, `Matcher`, `NodePlan` ADT, `vars`-map merge, all compile-time validation |
 | `src/bindings.jl` | `Bindings`, trail ops, `MarkersMap`, `SubstitutionView`, `materialize` |
-| `src/engine.jl` | `MatchEngine`, `MatchFrame` ADT, the advance loop, `iterate`/`next_match!` |
-| `src/matchers/primitives.jl` | Leaf logic: literal/ground compare, slot bind/recheck — *no frames* |
+| `src/engine.jl` | `MatchEngine`, `MatchFrame` ADT, leaf logic, the advance loop, `iterate`/`next_match!` |
 | `src/matchers/seq.jl` | `Seq` frame (free heads, positional children) |
 | `src/matchers/commutative.jl` | `Comm` frame (C-not-A heads: permutations → inner `Seq`) |
 | `src/matchers/associative.jl` | `Assoc` frame (A heads: contiguous split enumeration; also free-head segments) |
