@@ -63,7 +63,6 @@ struct EngineConstraint
     var_ids::SmallV{Int32}
     param_names::Vector{Symbol}
 end
-EngineConstraint(fn, var_ids) = EngineConstraint(fn, var_ids, Symbol[])
 
 ###
 ### MarkersMap (§5.6)
