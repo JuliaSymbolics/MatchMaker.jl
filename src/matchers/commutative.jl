@@ -129,6 +129,7 @@ function _comm_seg_first!(
     end
     # An arg failing the var's element predicate can never join a
     # selection — drop it from the pool once, not per combination.
+    nfree = length(pool)      # later positions draw on these, not on `pool`
     (pred, _) = _seg_preds(eng, vid)
     if pred !== nothing
         filter!(pool) do i
@@ -137,6 +138,10 @@ function _comm_seg_first!(
     end
     seg_pool[j] = pool
     sel = seg_sel[j]
+    # nothing is selected yet: a resume after this fails must not free or
+    # extend an earlier dispatch's selection, whose positions index its pool
+    empty!(sel)
+    owns_bind[j] = false
     b = eng.binds
     if b.seg_op[vid] !== nothing
         # bound elsewhere: exactly one viable selection — the bound
@@ -176,9 +181,9 @@ function _comm_seg_first!(
     # _comm_tail_cap args, so this selection can't leave more behind —
     # for the last segment position its capture is forced entirely.
     lo = max(
-        _seg_min(eng, vid), length(pool) - _comm_tail_cap(eng, order, j + 1)
+        _seg_min(eng, vid), nfree - _comm_tail_cap(eng, order, j + 1)
     )
-    hi = min(_seg_max(eng, vid), length(pool) - min_tail[j + 1])
+    hi = min(_seg_max(eng, vid), length(pool), nfree - min_tail[j + 1])
     lo > hi && return false
     empty!(sel)
     @inbounds for t in 1:lo
@@ -248,7 +253,7 @@ function _comm_seg_resume!(
         used[pool[pos]] = false
     end
     owns_bind[j] || return nothing
-    hi = min(_seg_max(eng, vid), length(pool) - min_tail[j + 1])
+    hi = min(_seg_max(eng, vid), length(pool), count(!, used) - min_tail[j + 1])
     while true
         if !_next_combo!(sel, length(pool))
             length(sel) == hi && return nothing
