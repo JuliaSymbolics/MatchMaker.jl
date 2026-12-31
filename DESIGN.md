@@ -941,7 +941,7 @@ this section exists only to keep today's choices compatible.
   semantics, or architecture update this file in the same PR; reviewed code
   changes that diverge are doc bugs until fixed.
 - Dependencies: `SymbolicUtils` (dev'd to the local checkout),
-  `DocStringExtensions`, `Moshi`, `Graphs` (IR access), `ReadOnlyArrays`,
+  `DocStringExtensions`, `Moshi`, `Graphs` (IR access),
   `FunctionWrappers` (§3.2). Test extras: `Test`, `SafeTestsets`, `Aqua`,
   `JET`, `BenchmarkTools`. The oracle is deliberately self-contained (own
   enumeration helpers), so no `Combinatorics` dep.
@@ -1055,7 +1055,6 @@ expanded to these entries; MatchPy code is referenced by path within
 | FunctionWrappers.jl | MIT |
 | DocStringExtensions.jl | MIT |
 | OrderedCollections.jl | MIT |
-| ReadOnlyArrays.jl | MIT |
 | Graphs.jl | **BSD-2-Clause** |
 | Aqua.jl, JET.jl, BenchmarkTools.jl, SafeTestsets.jl (test-only) | MIT |
 

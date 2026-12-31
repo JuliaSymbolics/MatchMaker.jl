@@ -23,7 +23,6 @@ using Moshi.Match: @match
 using DocStringExtensions: DocStringExtensions, TYPEDSIGNATURES
 using FunctionWrappers: FunctionWrapper
 using Graphs: Graphs
-using ReadOnlyArrays: ReadOnlyArrays
 using EnumX: @enumx
 using Preferences: @load_preference
 import Base: match, materialize, eachmatch

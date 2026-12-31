@@ -12,7 +12,6 @@ Result of one [`step!`](@ref) call on a [`MatchFrame`](@ref): `Produced`
 (obligation satisfied, no resumable alternatives), `Failed` (exhausted).
 """
 @enumx FrameStatus Produced Matched Failed
-const FrameStatusT = FrameStatus.T
 
 ###
 ### MatchFrame (§5.4)
