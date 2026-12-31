@@ -79,3 +79,7 @@ end
 @safetestset "printing" begin
     include("unit/printing.jl")
 end
+
+@safetestset "precompile workload" begin
+    include("unit/precompile.jl")
+end

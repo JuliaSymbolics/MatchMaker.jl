@@ -1,4 +1,4 @@
-PrecompileTools.@setup_workload begin
+PrecompileTools.@setup_workload let
     @syms x y z a b s h(a, b)
     a_slot, b_slot = slot(a), slot(b)
     ordered_pattern = h(a_slot, b_slot)
