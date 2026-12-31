@@ -6,7 +6,7 @@ using Test
 using MatchMaker
 using SymbolicUtils
 using SymbolicUtils: Sym, SymReal, FnType, Const
-using Random: Xoshiro, seed!
+using StableRNGs: StableRNG
 
 include(joinpath(@__DIR__, "..", "shared", "oracle.jl"))
 
@@ -39,7 +39,7 @@ let
     SLOTS = (a, b)
     SEGS = (s, t)
 
-    function rand_subject(rng::Xoshiro, depth::Int)
+    function rand_subject(rng::StableRNG, depth::Int)
         depth <= 0 && return rand(rng, ATOMS)
         rand(rng) < 0.25 && return rand(rng, ATOMS)
         op = rand(rng, HEADS)
@@ -50,7 +50,7 @@ let
             op(args...)
     end
 
-    function rand_pattern(rng::Xoshiro, depth::Int, vars::Dict)
+    function rand_pattern(rng::StableRNG, depth::Int, vars::Dict)
         r = rand(rng)
         if depth <= 0 || r < 0.3
             return rand(rng, ATOMS)
@@ -96,7 +96,7 @@ let
         N = 300
         fails = NamedTuple[]
         for seed in 1:N
-            rng = Xoshiro(seed)
+            rng = StableRNG(seed)
             vars = Dict{BasicSymbolic{SymReal}, VarSpec.Type}()
             pat = rand_pattern(rng, 3, vars)
             pattern_valid(pat) || continue
