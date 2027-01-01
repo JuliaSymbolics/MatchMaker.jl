@@ -15,7 +15,7 @@ using SymbolicUtils: SymbolicUtils, BasicSymbolic, Sym, Const, SymReal,
     issym, isconst, symtype, shape, BSImpl, ArgsT,
     hasmetadata, getmetadata, setmetadata, is_function_symbolic, SmallV,
     promote_symtype, FnType, IRStructure, populate_ir!, unwrap_const,
-    get_reachability
+    get_reachability, @syms
 using TermInterface: arguments, iscall, operation, maketerm, metadata
 using Moshi.Data: @data
 import Moshi.Data as MData
@@ -24,6 +24,7 @@ using DocStringExtensions: DocStringExtensions, TYPEDSIGNATURES
 using FunctionWrappers: FunctionWrapper
 using Graphs: Graphs
 using EnumX: @enumx
+import PrecompileTools
 using Preferences: @load_preference
 import Base: match, materialize, eachmatch
 
@@ -41,6 +42,7 @@ include("api.jl")
 include("rules.jl")
 include("printing.jl")
 include("deprecations.jl")
+include("precompile.jl")
 
 export slot, segment, optional, param,
     is_marker_term, is_marker_op,
