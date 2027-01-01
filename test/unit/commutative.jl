@@ -113,6 +113,26 @@ let
             )
         )
     end
+    @testset "segment element predicates (#43)" begin
+        # a segment's element predicate drops args from its own pool, but
+        # later segment positions can still take them: the bounds count
+        # every unused arg. A failed selection must not leave the previous
+        # dispatch's positions to index the new, shorter pool. Each head
+        # hits both bugs, in one example or the other (arg order differs).
+        is_a(e) = isequal(e, a)
+        is_x(e) = isequal(e, x)
+        vars1 = Dict(s => segmentspec(is_a; min = 1), t => segmentspec(; min = 1))
+        vars2 = Dict(s => segmentspec(), t => segmentspec(is_x; min = 1))
+        for (P, wrap) in (((u, v) -> g(u, v), e -> g(e)), ((u, v) -> u * v, identity))
+            for vars in (vars1, vars2)
+                m = compile_pattern(P(segment(s), segment(t)); vars)
+                @test isequal(
+                    collect(matches(m, P(a, x))),
+                    MarkersMap[MarkersMap(s => wrap(a), t => wrap(x))]
+                )
+            end
+        end
+    end
     @testset "nested frame failure" begin
         # a nested frame failing its head check must not clobber
         # already-bound vars — regression: _seq_args ran before the
