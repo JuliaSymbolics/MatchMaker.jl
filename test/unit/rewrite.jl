@@ -576,7 +576,7 @@ end
     # survivors (the net is strictly deeper), and `ws` apply results
     # identical, over randomized rule sets.
     @syms x y z a b s t w p q c u v
-    using Random: Xoshiro
+    using StableRNGs: StableRNG
     h = Sym{SymReal}(:h; type = FnType{Tuple{Vararg{Number}}, Number, Nothing})
     g = Sym{SymReal}(:g; type = FnType{Tuple{Vararg{Number}}, Number, Nothing})
     ATOMS = BasicSymbolic{SymReal}[x, y, z, CS(0), CS(1), CS(2), CS(3)]
@@ -616,7 +616,7 @@ end
 
     buf = SymbolicUtils.SmallV{Int32}()
     for seed in 1:25
-        rng = Xoshiro(seed)
+        rng = StableRNG(seed)
         rules = CompiledRule[]
         for _ in 1:6
             vars = Dict{BasicSymbolic{SymReal}, VarSpec.Type}()
